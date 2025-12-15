@@ -1,5 +1,13 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  TextInput,
+  Keyboard,
+  Alert,
+} from "react-native";
 import MapView, {
   Marker,
   Polyline,
@@ -20,10 +28,24 @@ function getDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
   const a =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(lat1 * (Math.PI / 180)) *
-    Math.cos(lat2 * (Math.PI / 180)) *
-    Math.sin(dLon / 2) ** 2;
+      Math.cos(lat2 * (Math.PI / 180)) *
+      Math.sin(dLon / 2) ** 2;
 
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 1000;
+}
+
+function makeRegularPolygon(center: LatLng, sides: number, radiusDeg: number) {
+  const points: LatLng[] = [];
+  const step = (2 * Math.PI) / sides;
+
+  for (let i = 0; i < sides; i++) {
+    const angle = i * step;
+    points.push({
+      latitude: center.latitude + radiusDeg * Math.cos(angle),
+      longitude: center.longitude + radiusDeg * Math.sin(angle),
+    });
+  }
+  return points;
 }
 
 export default function MapScreen() {
@@ -34,6 +56,9 @@ export default function MapScreen() {
   const [destination, setDestination] = useState<LatLng | null>(null);
   const [distance, setDistance] = useState<number | null>(null);
   const [address, setAddress] = useState<string>("");
+
+  const [inputLat, setInputLat] = useState<string>("");
+  const [inputLon, setInputLon] = useState<string>("");
 
   useEffect(() => {
     (async () => {
@@ -50,6 +75,12 @@ export default function MapScreen() {
       };
 
       setUserLocation(initialPos);
+
+      mapRef.current?.animateToRegion({
+        ...initialPos,
+        latitudeDelta: 0.01,
+        longitudeDelta: 0.01,
+      });
 
       Location.watchPositionAsync(
         { accuracy: Location.Accuracy.High, distanceInterval: 1 },
@@ -76,22 +107,17 @@ export default function MapScreen() {
     })();
   }, []);
 
-  useEffect(() => {
-    if (userLocation && mapRef.current) {
-      mapRef.current.animateToRegion({
-        latitude: userLocation.latitude,
-        longitude: userLocation.longitude,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      });
-    }
-  }, [userLocation]);
+  const fitMarkers = (origin: LatLng, dest: LatLng) => {
+    mapRef.current?.fitToCoordinates([origin, dest], {
+      edgePadding: { top: 140, bottom: 200, left: 80, right: 80 },
+      animated: true,
+    });
+  };
 
-  const handleSelectDestination = async (e: any) => {
-    const { latitude, longitude } = e.nativeEvent.coordinate;
-    const dest = { latitude, longitude };
-
+  const applyDestination = async (dest: LatLng) => {
     setDestination(dest);
+    setInputLat(String(dest.latitude));
+    setInputLon(String(dest.longitude));
 
     if (userLocation) {
       setDistance(
@@ -102,43 +128,75 @@ export default function MapScreen() {
           dest.longitude
         )
       );
-
-      mapRef.current?.fitToCoordinates([userLocation, dest], {
-        edgePadding: { top: 140, bottom: 200, left: 80, right: 80 },
-        animated: true,
-      });
+      fitMarkers(userLocation, dest);
     }
 
     const result = await Location.reverseGeocodeAsync(dest);
     if (result.length > 0) {
       const a = result[0];
       setAddress(`${a.street ?? ""}, ${a.subregion ?? ""} - ${a.region ?? ""}`);
+    } else {
+      setAddress("");
     }
   };
 
+  const handleSelectDestination = async (e: any) => {
+    const { latitude, longitude } = e.nativeEvent.coordinate;
+    await applyDestination({ latitude, longitude });
+  };
+
+  const handleManualDestination = async () => {
+    const lat = parseFloat(inputLat.replace(",", "."));
+    const lon = parseFloat(inputLon.replace(",", "."));
+
+    if (Number.isNaN(lat) || Number.isNaN(lon)) {
+      Alert.alert("Erro", "Digite uma latitude e longitude válidas.");
+      return;
+    }
+
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      Alert.alert(
+        "Erro",
+        "Latitude deve estar entre -90 e 90. Longitude entre -180 e 180."
+      );
+      return;
+    }
+
+    Keyboard.dismiss();
+    await applyDestination({ latitude: lat, longitude: lon });
+  };
+
   const centerOnUser = () => {
-    if (userLocation)
-      mapRef.current?.animateToRegion({
-        ...userLocation,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      });
+    if (!userLocation) return;
+
+    mapRef.current?.animateToRegion({
+      ...userLocation,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    });
   };
 
   const centerOnDestination = () => {
-    if (destination)
-      mapRef.current?.animateToRegion({
-        ...destination,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      });
+    if (!destination) return;
+
+    mapRef.current?.animateToRegion({
+      ...destination,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    });
   };
 
   const clearRoute = () => {
     setDestination(null);
     setDistance(null);
     setAddress("");
+    setInputLat("");
+    setInputLon("");
   };
+
+  const destinationOctagon = destination
+    ? makeRegularPolygon(destination, 8, 0.00035)
+    : [];
 
   return (
     <View style={{ flex: 1 }}>
@@ -154,7 +212,6 @@ export default function MapScreen() {
         }}
         onPress={handleSelectDestination}
       >
-        {/* ORIGEM */}
         {userLocation && (
           <Circle
             center={userLocation}
@@ -165,16 +222,13 @@ export default function MapScreen() {
           />
         )}
 
-
-        {/* DESTINO – PENTÁGONO */}
+        {/* DESTINO – TRIÂNGULO */}
         {destination && (
           <Polygon
             coordinates={[
               { latitude: destination.latitude + 0.0004, longitude: destination.longitude },
-              { latitude: destination.latitude + 0.00015, longitude: destination.longitude + 0.00035 },
-              { latitude: destination.latitude - 0.00035, longitude: destination.longitude + 0.0002 },
-              { latitude: destination.latitude - 0.00035, longitude: destination.longitude - 0.0002 },
-              { latitude: destination.latitude + 0.00015, longitude: destination.longitude - 0.00035 },
+              { latitude: destination.latitude - 0.00035, longitude: destination.longitude + 0.0003 },
+              { latitude: destination.latitude - 0.00035, longitude: destination.longitude - 0.0003 },
             ]}
             fillColor="rgba(0,200,0,0.25)"
             strokeColor="rgba(0,150,0,1)"
@@ -182,11 +236,8 @@ export default function MapScreen() {
           />
         )}
 
+        {destination && <Marker coordinate={destination} pinColor="red" />}
 
-
-
-
-        {/* LINHA ENTRE ORIGEM E DESTINO (RESTAURADA) */}
         {userLocation && destination && (
           <Polyline
             coordinates={[userLocation, destination]}
@@ -194,8 +245,6 @@ export default function MapScreen() {
             strokeWidth={4}
           />
         )}
-
-        {destination && <Marker coordinate={destination} />}
       </MapView>
 
       {/* BOTÕES LATERAIS */}
@@ -211,12 +260,13 @@ export default function MapScreen() {
         <Ionicons name="trash-outline" size={22} color="black" />
       </TouchableOpacity>
 
-      {/* CARD SUPERIOR */}
+      {/* CARD SUPERIOR COM MENU */}
       <View style={styles.topCard}>
         <View style={styles.topHeader}>
           <TouchableOpacity onPress={() => navigation.openDrawer()}>
             <Ionicons name="menu" size={26} color="#333" />
           </TouchableOpacity>
+
           <Text style={styles.topCardTitle}>Rota Dinâmica</Text>
         </View>
 
@@ -237,12 +287,35 @@ export default function MapScreen() {
           </Text>
         </View>
 
+        <View style={styles.inputRow}>
+          <TextInput
+            value={inputLat}
+            onChangeText={setInputLat}
+            placeholder="Latitude"
+            keyboardType="default"
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          <TextInput
+            value={inputLon}
+            onChangeText={setInputLon}
+            placeholder="Longitude"
+            keyboardType="default"
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          <TouchableOpacity style={styles.okButton} onPress={handleManualDestination}>
+            <Text style={styles.okText}>OK</Text>
+          </TouchableOpacity>
+        </View>
+
         <Text style={styles.addressText}>
-          {destination ? address : "Toque no mapa para selecionar um destino"}
+          {destination ? address : "Toque no mapa ou digite as coordenadas"}
         </Text>
       </View>
 
-      {/* LEGENDA */}
       <View style={styles.legendCard}>
         <View style={styles.legendRow}>
           <View style={styles.originCircle} />
@@ -250,21 +323,18 @@ export default function MapScreen() {
         </View>
 
         <View style={styles.legendRow}>
-          <Svg width={20} height={20} style={{ marginRight: 3.5 }}>
+          <Svg width={16} height={16} style={{ marginRight: 3.5 }}>
             <SvgPolygon
-              points="8,1 15,6 12,15 4,15 1,6"
+              points="8,1 15,15 1,15"
               fill="rgba(0,200,0,0.3)"
             />
           </Svg>
           <Text style={styles.legendText}>Local de Chegada</Text>
         </View>
-
-
       </View>
     </View>
   );
 }
-
 const styles = StyleSheet.create({
   fab: {
     position: "absolute",
@@ -273,6 +343,10 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 40,
     elevation: 5,
+    shadowColor: "#000",
+    shadowOpacity: 0.12,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
   },
 
   topCard: {
@@ -286,6 +360,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
 
+  /* 🔹 HEADER DO CARD (menu + título) */
   topHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -294,27 +369,63 @@ const styles = StyleSheet.create({
   },
 
   topCardTitle: {
-    fontSize: 23,
+    fontSize: 16,
     fontWeight: "700",
     color: "#333",
   },
 
   row: {
     flexDirection: "row",
+    alignItems: "center",
     flexWrap: "wrap",
   },
 
   infoLabel: {
     fontSize: 14,
     fontWeight: "600",
+    color: "#444",
   },
 
   infoValue: {
     fontSize: 14,
+    color: "#333",
+  },
+
+  inputRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 10,
+    alignItems: "center",
+  },
+
+  input: {
+    flex: 1,
+    height: 36,
+    borderWidth: 1,
+    borderColor: "#ddd",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    fontSize: 14,
+    backgroundColor: "#fff",
+  },
+
+  okButton: {
+    backgroundColor: "#007AFF",
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+
+  okText: {
+    color: "#fff",
+    fontWeight: "700",
+    fontSize: 14,
   },
 
   addressText: {
-    marginTop: 6,
+    marginTop: 8,
     fontSize: 13,
     color: "#777",
   },
@@ -328,6 +439,10 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 12,
     elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
   },
 
   legendRow: {
@@ -344,7 +459,16 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
 
+  destinationSquare: {
+    width: 16,
+    height: 16,
+    backgroundColor: "rgba(0,200,0,0.3)",
+    marginRight: 8,
+  },
+
   legendText: {
     fontSize: 14,
+    color: "#444",
   },
 });
+
